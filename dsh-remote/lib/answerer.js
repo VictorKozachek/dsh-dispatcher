@@ -454,24 +454,39 @@ export function createAnswerer({
     void closeMessage(entry.question);
   }
 
-  /** 085: не спамить подсказками на одно сообщение (LRU по chat/message). */
+  /** 085/089: не спамить подсказками на одно сообщение (LRU по chat/сообщению). */
   const rejectedHints = new Map();
-  function rejectHint(event, reason, question = null) {
-    const key = `${event?.chatId ?? ""}:${event?.messageId ?? event?.callbackId ?? ""}`;
-    if (key !== ":" && rejectedHints.has(key)) return false;
-    if (key !== ":") {
+  function rejectHint(event, reason, question = null, sourceTransport = null) {
+    // 089: якорь — сообщение (или сам вопрос, если транспорт не дал id
+    // сообщения). Иначе каждый клик с новым callback_id слал бы новую подсказку.
+    const chatKey = event?.chatId ?? "";
+    const anchor = event?.messageId
+      ?? (typeof event?.shortId === "string" && event.shortId !== "unknown" ? event.shortId : null)
+      ?? event?.callbackId
+      ?? "";
+    const key = anchor === "" ? null : `${chatKey}:${anchor}`;
+    if (key !== null && rejectedHints.has(key)) return false;
+    if (key !== null) {
       rejectedHints.set(key, reason);
       if (rejectedHints.size > 200) rejectedHints.delete(rejectedHints.keys().next().value);
     }
-    journalEvent("answer.rejected", { shortId: event?.shortId ?? null, detail: { reason } });
+    // 089: у неизвестного/снятого вопроса нет `question.sourceTransport`, а
+    // `primary` в штатной сборке — прокси привязки; подсказка обязана уйти в
+    // канал, откуда пришёл клик, иначе человек снова её не увидит.
+    const source = sourceTransport ?? question?.sourceTransport ?? null;
+    const target = typeof source?.rejectUnknown === "function"
+      ? source
+      : (source === null ? primary : null);
+    journalEvent("answer.rejected", {
+      transport: source?.id ?? null,
+      shortId: event?.shortId ?? null,
+      detail: { reason },
+    });
     const text = t(`answer.rejected.${reason}`);
     const payload = { ...(event ?? {}), text, userText: typeof event?.text === "string" ? event.text : "", question };
     try {
-      const source = question?.sourceTransport ?? null;
-      if (typeof source?.rejectUnknown === "function") {
-        void Promise.resolve(source.rejectUnknown(payload)).catch(() => {});
-      } else if (typeof primary?.rejectUnknown === "function") {
-        void Promise.resolve(primary.rejectUnknown(payload)).catch(() => {});
+      if (typeof target?.rejectUnknown === "function") {
+        void Promise.resolve(target.rejectUnknown(payload)).catch(() => {});
       }
     } catch {
       /* подсказка не должна ронять ответчик */
@@ -498,6 +513,9 @@ export function createAnswerer({
         transport: sourceTransport?.id ?? null,
         detail: { reason: "shortId", optionIds: Array.isArray(event?.optionIds) ? event.optionIds : [] },
       });
+      // 089: клик/текст без shortId — тот же путь, что и неизвестный вопрос:
+      // человек не должен остаться без подсказки.
+      rejectHint(event, "unknown", null, sourceTransport);
       return;
     }
     // 066: повторный ответ на уже отвеченный вопрос — duplicate, и это не
@@ -578,7 +596,7 @@ export function createAnswerer({
         });
         log(`ответ на ${normalized.shortId} из канала ${sourceTransport?.id ?? "?"} проигнорирован:`
           + ` вопрос уже отвечен в ${knownQuestion.answeredVia ?? "другом канале"}`);
-        rejectHint(event, "already-answered", knownQuestion);
+        rejectHint(event, "already-answered", knownQuestion, sourceTransport);
         return;
       }
       journalEvent("answer.unmatched", {
@@ -589,7 +607,7 @@ export function createAnswerer({
       const rejectReason = knownQuestion?.status === "expired" || knownQuestion?.status === "cancelled"
         ? "expired"
         : "unknown";
-      rejectHint(event, rejectReason, knownQuestion ?? recentlyClosed.get(normalized.shortId) ?? null);
+      rejectHint(event, rejectReason, knownQuestion ?? recentlyClosed.get(normalized.shortId) ?? null, sourceTransport);
       // Поздний ответ: вопрос уже снят (TTL/аборт/перезапуск). Это не игнор —
       // карточка требует, чтобы ответ дошёл до сессии через `steer`.
       const closedQuestion = recentlyClosed.get(normalized.shortId);
@@ -629,6 +647,7 @@ export function createAnswerer({
         shortId: normalized.shortId,
         detail: { reason: "optionId", optionIds: normalized.optionIds },
       });
+      rejectHint(event, "unknown", entry.question, sourceTransport);
       return;
     }
     if (!entry.question.accept(parsed.choice, { answeredBy: normalized.answeredBy, now: now() })) return;

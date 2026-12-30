@@ -1020,3 +1020,103 @@ test("085: rejectUnknown отвечает на callback и не правит т�
   assert.match(sent.payload.text, /уже снят/);
   assert.equal(calls.some((call) => call.method === "editMessageText" && call.payload.message_id === 77), false, "чужое сообщение не правим");
 });
+
+test("089: клик по неизвестному shortId доходит до ответчика с метаданными", async () => {
+  const { transport, polls } = setup();
+  const received = [];
+  transport.onAnswer((answer) => received.push(answer));
+  await transport.start();
+  polls.shift()(response({ ok: true, result: [callbackUpdate({ data: "q:deadbeef:o1" })] }));
+  await settle();
+  assert.equal(received.length, 1);
+  assert.equal(received[0].shortId, "deadbeef");
+  assert.equal(received[0].callbackId, "cb10");
+  assert.equal(received[0].chatId, 42);
+  await transport.stop();
+});
+
+/** Журнал без файла: только события, как их видит ответчик. */
+function hintJournal() {
+  const events = [];
+  return { events, record: (event, fields = {}) => { events.push({ event, ...fields }); return true; } };
+}
+
+test("089: Telegram — клик по неизвестному shortId: подсказка и answer.rejected", async () => {
+  const { transport, calls, polls } = setup();
+  const journal = hintJournal();
+  const answerer = createAnswerer({
+    transport,
+    registry: createRegistry({ readState: () => ({ global: true }) }),
+    journal,
+    log: () => {},
+  });
+  answerer.attach({ on: () => () => {}, get: () => null });
+  await transport.start();
+  polls.shift()(response({ ok: true, result: [callbackUpdate({ updateId: 200, data: "q:deadbeef:o1" })] }));
+  await settle(6);
+
+  const hint = calls.filter((call) => call.method === "answerCallbackQuery").at(-1);
+  assert.ok(hint, "подсказка отправлена в callback");
+  assert.match(hint.payload.text, /уже снят/i);
+  const rejected = journal.events.find((item) => item.event === "answer.rejected");
+  assert.ok(rejected, "answer.rejected записан");
+  assert.equal(rejected.detail.reason, "unknown");
+  assert.equal(rejected.transport, "telegram");
+  const unmatched = journal.events.find((item) => item.event === "answer.unmatched");
+  assert.equal(unmatched.detail.reason, "shortId");
+  await transport.stop();
+});
+
+test("089: Telegram — повторный клик по тому же вопросу не спамит подсказкой", async () => {
+  const { transport, calls, polls } = setup();
+  const journal = hintJournal();
+  const answerer = createAnswerer({
+    transport,
+    registry: createRegistry({ readState: () => ({ global: true }) }),
+    journal,
+    log: () => {},
+  });
+  answerer.attach({ on: () => () => {}, get: () => null });
+  await transport.start();
+  polls.shift()(response({
+    ok: true,
+    result: [
+      callbackUpdate({ updateId: 201, data: "q:deadbeef:o1" }),
+      callbackUpdate({ updateId: 202, data: "q:deadbeef:o1" }),
+    ],
+  }));
+  await settle(6);
+
+  const hints = calls.filter((call) => call.method === "answerCallbackQuery" && /уже снят/i.test(call.payload.text ?? ""));
+  assert.equal(hints.length, 1, "подсказка одна на вопрос, хотя кликов два");
+  assert.equal(journal.events.filter((item) => item.event === "answer.rejected").length, 1);
+  await transport.stop();
+});
+
+test("089: Telegram — текст реплаем на снятый вопрос: подсказка в чат и answer.rejected", async () => {
+  const { transport, calls, polls } = setup();
+  const journal = hintJournal();
+  const answerer = createAnswerer({
+    transport,
+    registry: createRegistry({ readState: () => ({ global: true }) }),
+    journal,
+    log: () => {},
+  });
+  answerer.attach({ on: () => () => {}, get: () => null });
+  await transport.start();
+  polls.shift()(response({
+    ok: true,
+    result: [textUpdate({ updateId: 203, text: "мой поздний ответ", replyTo: 999 })],
+  }));
+  await settle(6);
+
+  const hint = calls.filter((call) => call.method === "sendMessage").at(-1);
+  assert.ok(hint, "подсказка отправлена в чат");
+  assert.match(hint.payload.text, /уже снят/i);
+  assert.equal(hint.payload.chat_id, 42);
+  const rejected = journal.events.find((item) => item.event === "answer.rejected");
+  assert.ok(rejected, "answer.rejected записан");
+  assert.equal(rejected.detail.reason, "unknown");
+  assert.equal(rejected.transport, "telegram");
+  await transport.stop();
+});
