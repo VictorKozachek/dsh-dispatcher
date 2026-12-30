@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createTransportFacade } from "../lib/features/commands.js";
-import { answererFeature } from "../lib/features/answerer.js";
+import { answererFeature, createBindingTransport } from "../lib/features/answerer.js";
 import { createFakeTransport } from "../lib/transport/fake.js";
 
 function fakeJournal() {
@@ -101,4 +101,49 @@ test("066: повтор того же события — answer.duplicate, не 
   assert.ok(duplicate, "duplicate записан");
   assert.equal(duplicate.detail.reason, "duplicate");
   assert.equal(fixture.journal.events.some((entry) => entry.event === "answer.unmatched"), false);
+});
+
+test("089: подсказка по снятому вопросу доходит до канала за прокси привязки", async () => {
+  const fixture = stand({ binding: "max" });
+  const hints = [];
+  fixture.transport.rejectUnknown = async (payload) => { hints.push(payload); return true; };
+  fixture.transport.answer("deadbeef", "o1");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(hints.length, 1, "подсказка ушла в реальный канал, а не потерялась в прокси");
+  assert.match(hints[0].text, /уже снят/i);
+  const rejected = fixture.journal.events.find((entry) => entry.event === "answer.rejected");
+  assert.equal(rejected.detail.reason, "unknown");
+  assert.equal(rejected.transport, "max", "журнал знает, какой канал ответил на клик");
+});
+
+test("089: facade пересылает rejectUnknown текущему транспорту", async () => {
+  const transport = createFakeTransport({ now: () => 0 });
+  transport.id = "max";
+  const hints = [];
+  transport.rejectUnknown = async (payload) => { hints.push(payload); return true; };
+  const facade = createTransportFacade();
+  facade.set(transport);
+
+  assert.equal(await facade.rejectUnknown({ text: "подсказка" }), true);
+  assert.equal(hints.length, 1, "фасад передал подсказку в MAX");
+  facade.clear();
+  assert.equal(await facade.rejectUnknown({ text: "подсказка" }), false, "без канала подсказки нет");
+});
+
+test("089: binding-обёртка пересылает rejectUnknown активному каналу привязки", async () => {
+  const transport = createFakeTransport({ now: () => 0 });
+  transport.id = "max";
+  const hints = [];
+  transport.rejectUnknown = async (payload) => { hints.push(payload); return true; };
+  const facade = createTransportFacade();
+  facade.set(transport);
+  const wrapper = createBindingTransport({
+    facade,
+    registry: new Map([["max", transport]]),
+    store: { read: () => ({ bindings: { transport: "max" } }) },
+  });
+
+  assert.equal(await wrapper.rejectUnknown({ text: "подсказка" }), true);
+  assert.equal(hints.length, 1, "обёртка передала подсказку в привязанный канал");
 });

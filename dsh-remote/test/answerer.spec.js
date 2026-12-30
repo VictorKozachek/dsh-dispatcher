@@ -1126,3 +1126,51 @@ test("089: клик с неизвестным optionId тоже даёт под�
   assert.equal(journal.events.find((item) => item.event === "answer.rejected")?.detail.reason, "unknown");
   pending.catch(() => {});
 });
+
+test("089: подсказка уходит в канал-источник, а не в primary", async () => {
+  const journal = fakeJournal();
+  const first = fakeTransport();
+  const second = fakeTransport();
+  first.id = "telegram";
+  second.id = "max";
+  const hints = [];
+  first.rejectUnknown = async (payload) => { hints.push({ via: "telegram", payload }); return true; };
+  second.rejectUnknown = async (payload) => { hints.push({ via: "max", payload }); return true; };
+  const answerer = createAnswerer({
+    transports: [first, second],
+    registry: createRegistry({ readState: () => ({ global: true }) }),
+    journal,
+    log: () => {},
+  });
+  answerer.attach(fakeContext());
+  second.answer({ shortId: "deadbeef", optionIds: ["o1"], callbackId: "cb-max", chatId: 42, messageId: 99 });
+  await tick();
+  assert.equal(hints.length, 1, "подсказка отправлена ровно один раз");
+  assert.equal(hints[0].via, "max", "подсказка пошла в MAX, откуда был клик");
+  const rejected = journal.events.find((item) => item.event === "answer.rejected");
+  assert.equal(rejected.transport, "max", "журнал знает транспорт подсказки");
+  assert.equal(rejected.detail.reason, "unknown");
+});
+
+test("089: повторный клик с новым callbackId по тому же сообщению не спамит", async () => {
+  const journal = fakeJournal();
+  const transport = fakeTransport();
+  const hints = [];
+  transport.rejectUnknown = async (payload) => { hints.push(payload); return true; };
+  const answerer = createAnswerer({
+    transport,
+    registry: createRegistry({ readState: () => ({ global: true }) }),
+    journal,
+    log: () => {},
+  });
+  answerer.attach(fakeContext());
+  transport.answer({
+    shortId: "deadbeef", optionIds: ["o1"], chatId: 42, messageId: 99, callbackId: "cb-1",
+  });
+  transport.answer({
+    shortId: "deadbeef", optionIds: ["o1"], chatId: 42, messageId: 99, callbackId: "cb-2",
+  });
+  await tick();
+  assert.equal(hints.length, 1, "LRU держит подсказку по сообщению, а не по callbackId");
+  assert.equal(journal.events.filter((item) => item.event === "answer.rejected").length, 1);
+});

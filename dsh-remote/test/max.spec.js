@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 
 import { checkTransport } from "../lib/transport/base.js";
 import { MAX_CAPS, createMaxTransport, findPairingUpdate, maxApiRequest, maxPollForCode } from "../lib/transport/max.js";
+import { createAnswerer } from "../lib/answerer.js";
+import { createRegistry } from "../lib/domain/registry.js";
 
 const TOKEN = "max-test-token";
 
@@ -1285,4 +1287,140 @@ test("089: MAX-колбэк по неизвестному shortId доходит
   assert.equal(answers[0].shortId, "deadbeef");
   assert.equal(answers[0].callbackId, "cb-dead");
   assert.equal(answers[0].chatId, 42);
+});
+
+/** Журнал без файла: только события, как их видит ответчик. */
+function hintJournal() {
+  const events = [];
+  return { events, record: (event, fields = {}) => { events.push({ event, ...fields }); return true; } };
+}
+
+test("089: MAX — клик по неизвестному shortId: подсказка и answer.rejected", async (t) => {
+  const updates = [{
+    type: "message_callback",
+    timestamp: 1000,
+    callback: {
+      callback_id: "cb-dead",
+      payload: "q:deadbeef:o1",
+      user: { user_id: 7 },
+      chat: { chat_id: 42 },
+      message: { body: { mid: "mid.dead" } },
+    },
+  }];
+  const { transport, calls } = setup(t, { routes: { updates } });
+  const journal = hintJournal();
+  const answerer = createAnswerer({
+    transport,
+    registry: createRegistry({ readState: () => ({ global: true }) }),
+    journal,
+    log: () => {},
+  });
+  answerer.attach({ on: () => () => {}, get: () => null });
+  await transport.start();
+  await settle();
+  await transport.stop();
+
+  const hint = calls.find((call) => call.key === "POST /answers");
+  assert.ok(hint, "подсказка отправлена в callback");
+  assert.match(hint.body.message.text, /уже снят/i);
+  assert.equal(hint.url.searchParams.get("callback_id"), "cb-dead");
+  const rejected = journal.events.find((item) => item.event === "answer.rejected");
+  assert.ok(rejected, "answer.rejected записан");
+  assert.equal(rejected.detail.reason, "unknown");
+  assert.equal(rejected.transport, "max");
+  const unmatched = journal.events.find((item) => item.event === "answer.unmatched");
+  assert.equal(unmatched.detail.reason, "shortId");
+});
+
+test("089: MAX — повторный клик по тому же сообщению не спамит подсказкой", async (t) => {
+  const callback = (callbackId, timestamp) => ({
+    type: "message_callback",
+    timestamp,
+    callback: {
+      callback_id: callbackId,
+      payload: "q:deadbeef:o1",
+      user: { user_id: 7 },
+      chat: { chat_id: 42 },
+      message: { body: { mid: "mid.dead" } },
+    },
+  });
+  const { transport, calls } = setup(t, {
+    routes: { updates: [callback("cb-one", 1000), callback("cb-two", 1001)] },
+  });
+  const journal = hintJournal();
+  const answerer = createAnswerer({
+    transport,
+    registry: createRegistry({ readState: () => ({ global: true }) }),
+    journal,
+    log: () => {},
+  });
+  answerer.attach({ on: () => () => {}, get: () => null });
+  await transport.start();
+  await settle();
+  await transport.stop();
+
+  const hints = calls.filter((call) => call.key === "POST /answers");
+  assert.equal(hints.length, 1, "подсказка одна на сообщение, хотя кликов два");
+  assert.equal(journal.events.filter((item) => item.event === "answer.rejected").length, 1);
+});
+
+test("089: MAX — текст реплаем на снятый вопрос: подсказка в чат и answer.rejected", async (t) => {
+  const updates = [{
+    type: "message_created",
+    timestamp: 1000,
+    message: {
+      sender: { user_id: 7 },
+      chat: { chat_id: 42 },
+      body: { mid: "m-late", text: "мой поздний ответ" },
+      link: { type: "reply", mid: "mid.dead" },
+    },
+  }];
+  const { transport, calls } = setup(t, { routes: { updates } });
+  const journal = hintJournal();
+  const answerer = createAnswerer({
+    transport,
+    registry: createRegistry({ readState: () => ({ global: true }) }),
+    journal,
+    log: () => {},
+  });
+  answerer.attach({ on: () => () => {}, get: () => null });
+  await transport.start();
+  await settle();
+  await transport.stop();
+
+  const hint = calls.filter((call) => call.key === "POST /messages").at(-1);
+  assert.ok(hint, "подсказка отправлена в чат");
+  assert.match(hint.body.text, /уже снят/i);
+  assert.equal(hint.url.searchParams.get("chat_id"), "42");
+  const rejected = journal.events.find((item) => item.event === "answer.rejected");
+  assert.ok(rejected, "answer.rejected записан");
+  assert.equal(rejected.detail.reason, "unknown");
+  assert.equal(rejected.transport, "max");
+});
+
+test("089: MAX — ответ на снятый вопрос без reply не превращается в подсказку", async (t) => {
+  const updates = [{
+    type: "message_created",
+    timestamp: 1000,
+    message: {
+      sender: { user_id: 7 },
+      chat: { chat_id: 42 },
+      body: { mid: "m-chat", text: "просто болтовня" },
+    },
+  }];
+  const { transport, calls } = setup(t, { routes: { updates } });
+  const journal = hintJournal();
+  const answerer = createAnswerer({
+    transport,
+    registry: createRegistry({ readState: () => ({ global: true }) }),
+    journal,
+    log: () => {},
+  });
+  answerer.attach({ on: () => () => {}, get: () => null });
+  await transport.start();
+  await settle();
+  await transport.stop();
+
+  assert.equal(calls.some((call) => call.key === "POST /messages" && /снят/i.test(call.body?.text ?? "")), false);
+  assert.equal(journal.events.some((item) => item.event === "answer.rejected"), false);
 });

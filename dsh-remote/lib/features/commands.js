@@ -102,6 +102,10 @@ export function createTransportFacade() {
     editQuestion(question, text) {
       return current?.editQuestion?.(question, text);
     },
+    rejectUnknown(payload) {
+      // 089: подсказка на клик по снятому вопросу уходит в активный канал.
+      return current?.rejectUnknown?.(payload) ?? false;
+    },
     start() {
       return current?.start?.() ?? false;
     },

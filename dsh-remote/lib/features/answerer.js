@@ -29,7 +29,7 @@ export const STATE_SERVICE = "remoteStore";
  * фасад сам переподписывает подписчиков при `set()`, а каналы, появившиеся позже
  * (relay после live-connect), подхватываются в `sync()` перед отправкой.
  */
-function createBindingTransport({ facade, registry, store, log = () => {} }) {
+export function createBindingTransport({ facade, registry, store, log = () => {} }) {
   const subscribers = new Set();
   const subscriptions = new Map();
   /** shortId → канал, который реально доставил вопрос (для close/edit после switch). */
@@ -163,6 +163,11 @@ function createBindingTransport({ facade, registry, store, log = () => {} }) {
       // Правка идёт в канал, который доставил вопрос, даже если привязка уже
       // переключилась (TTL/напоминание старого вопроса).
       return channelForQuestion(question)?.editQuestion?.(question, text);
+    },
+    rejectUnknown(payload) {
+      // 089: подсказка на клик по снятому вопросу. У неизвестного вопроса нет
+      // записи о доставке, поэтому выбираем активный канал привязки.
+      return channelForQuestion(payload?.question ?? null)?.rejectUnknown?.(payload) ?? false;
     },
     healthCheck() {
       return active()?.healthCheck?.() ?? { ok: false, detail: "канал не поднят" };
