@@ -18,6 +18,7 @@ import path from "node:path";
 
 import { DEFAULT_DENY_REMOTE, DEFAULT_TTL_MS as POLICY_TTL_MS, DEFAULT_TOOLS, DEFAULT_ON_TIMEOUT } from "./approvals/policy.js";
 import { HISTORY_HOURS, HISTORY_LIMIT, readQuestionHistory } from "./journal-read.js";
+import { readDeliverySummary } from "./journal-summary.js";
 
 /** Сколько строк журнала показываем: у панели мало места. */
 export const JOURNAL_TAIL = 20;
@@ -523,6 +524,8 @@ export function panelSnapshot({
     workspace: historyWorkspace,
     logger,
   });
+  // 090: сводка доставки за сутки и неделю — из того же журнала, только чтение.
+  const summary = readDeliverySummary(logFile, { now: now(), logger });
   const boardData = collectBoard({
     workspaces: boardRoots({ workspaces, settings, state, includeCwd }),
     now,
@@ -547,6 +550,11 @@ export function panelSnapshot({
       total: history.total,
       skipped: history.skipped,
       unreadable: history.unreadable,
+    },
+    summary: {
+      windows: summary.windows,
+      skipped: summary.skipped,
+      unreadable: summary.unreadable,
     },
     board: boardData.board,
     spend: {

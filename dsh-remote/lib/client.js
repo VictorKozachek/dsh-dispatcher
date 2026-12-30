@@ -69,6 +69,22 @@ window.__ModuleLoader__.load({
       historyNoteRepeat: "repeat click",
       historyNoteDropped: "answer dropped",
       historyNoteClose: "message not closed",
+      summary: "delivery summary",
+      summaryNone: "no events yet",
+      summary24h: "24 h",
+      summary7d: "7 days",
+      summaryDelivered: "delivered",
+      summaryDeliveryErrors: "delivery errors",
+      summaryAnswered: "answered",
+      summaryFromMessenger: "from messenger",
+      summaryFromGui: "from GUI",
+      summaryUnmatched: "not matched",
+      summaryRejected: "rejected",
+      summaryClosed: "expired/closed",
+      summaryChannel: "channel restarts",
+      summaryProjects: "by project",
+      summaryProjectsNone: "no project data",
+      summaryQuestions: "questions",
       test: "Test",
       refresh: "Refresh",
       dismiss: "Dismiss",
@@ -123,6 +139,22 @@ window.__ModuleLoader__.load({
       historyNoteRepeat: "был повторный клик",
       historyNoteDropped: "ответ отброшен",
       historyNoteClose: "сообщение не снято",
+      summary: "сводка",
+      summaryNone: "пока нет событий",
+      summary24h: "24 ч",
+      summary7d: "7 дней",
+      summaryDelivered: "доставлено",
+      summaryDeliveryErrors: "ошибок доставки",
+      summaryAnswered: "отвечено",
+      summaryFromMessenger: "из мессенджера",
+      summaryFromGui: "из GUI",
+      summaryUnmatched: "не сопоставлено",
+      summaryRejected: "отклонено",
+      summaryClosed: "протухло/снято",
+      summaryChannel: "перезапуски канала",
+      summaryProjects: "по проектам",
+      summaryProjectsNone: "нет данных по проектам",
+      summaryQuestions: "вопросов",
       test: "Тест",
       refresh: "Обновить",
       dismiss: "Снять",
@@ -398,6 +430,10 @@ window.__ModuleLoader__.load({
         children.push(h(HistoryBlock, { key: "history", history: snapshot.history, t }));
       }
 
+      if (snapshot && snapshot.summary) {
+        children.push(h(SummaryBlock, { key: "summary", summary: snapshot.summary, t }));
+      }
+
       const board = snapshot && snapshot.board ? snapshot.board : null;
       if (board !== null) {
         children.push(h("div", { key: "board-title", style: { marginTop: 12, fontSize: 12, color: "#64748b" } }, t("board")));
@@ -481,6 +517,110 @@ window.__ModuleLoader__.load({
       if (row.note.code === "close") return t("historyNoteClose");
       const base = t("historyNoteDropped");
       return row.note.reason ? base + " (" + row.note.reason + ")" : base;
+    }
+
+    /** Причины/коды из сводки: «reason: count, ...». */
+    function summaryReasons(items, field) {
+      if (!Array.isArray(items) || items.length === 0) return "";
+      return items
+        .map((item) => String(item && item[field] !== undefined ? item[field] : "?") + ": " + String(item && item.count !== undefined ? item.count : 0))
+        .join(", ");
+    }
+
+    /** Число из сводки; мусор/отсутствие — 0. */
+    function summaryNumber(value) {
+      return Number.isFinite(value) ? value : 0;
+    }
+
+    /**
+     * Блок «Сводка» (090): счётчики доставки за сутки/неделю и разбивка по
+     * проектам. Переключатель окна локальный — оба окна уже пришли в снимке.
+     */
+    function SummaryBlock(props) {
+      const summary = props.summary && typeof props.summary === "object" ? props.summary : null;
+      const t = props.t;
+      const [windowKey, setWindowKey] = React.useState("24h");
+      const windows = summary && summary.windows && typeof summary.windows === "object" ? summary.windows : {};
+      const current = windows[windowKey] || windows["24h"] || null;
+
+      const children = [
+        h("div", { key: "summary-title", style: { marginTop: 12, fontSize: 12, color: "#64748b" } }, t("summary")),
+        h("div", { key: "summary-windows", style: { display: "flex", gap: 6, marginBottom: 4 } },
+          h(Button, { label: t("summary24h"), primary: windowKey === "24h", onClick: () => setWindowKey("24h") }),
+          h(Button, { label: t("summary7d"), primary: windowKey === "7d", onClick: () => setWindowKey("7d") })
+        ),
+      ];
+
+      if (current === null || !(summaryNumber(current.events) > 0)) {
+        children.push(h("div", { key: "summary-none", style: { fontSize: 12, color: "#94a3b8" } }, t("summaryNone")));
+        return h("div", null, children);
+      }
+
+      const delivery = current.delivery && typeof current.delivery === "object" ? current.delivery : {};
+      const answered = current.answered && typeof current.answered === "object" ? current.answered : {};
+      const unmatched = current.unmatched && typeof current.unmatched === "object" ? current.unmatched : {};
+      const rejected = current.rejected && typeof current.rejected === "object" ? current.rejected : {};
+      const closed = current.closed && typeof current.closed === "object" ? current.closed : {};
+      const channel = current.channel && typeof current.channel === "object" ? current.channel : {};
+
+      const errorCodes = summaryReasons(delivery.errorsByCode, "code");
+      children.push(h("div", { key: "summary-delivery", style: { fontSize: 12 } },
+        t("summaryDelivered") + ": " + String(summaryNumber(delivery.delivered))
+        + " · " + t("summaryDeliveryErrors") + ": " + String(summaryNumber(delivery.errors))
+        + (errorCodes === "" ? "" : " (" + errorCodes + ")")
+      ));
+      children.push(h("div", { key: "summary-answered", style: { fontSize: 12 } },
+        t("summaryAnswered") + ": " + String(summaryNumber(answered.total))
+        + " (" + t("summaryFromMessenger") + ": " + String(summaryNumber(answered.messenger))
+        + ", " + t("summaryFromGui") + ": " + String(summaryNumber(answered.gui)) + ")"
+      ));
+
+      const unmatchedReasons = summaryReasons(unmatched.byReason, "reason");
+      children.push(h("div", { key: "summary-unmatched", style: { fontSize: 12 } },
+        t("summaryUnmatched") + ": " + String(summaryNumber(unmatched.total))
+        + (unmatchedReasons === "" ? "" : " (" + unmatchedReasons + ")")
+      ));
+      const rejectedReasons = summaryReasons(rejected.byReason, "reason");
+      children.push(h("div", { key: "summary-rejected", style: { fontSize: 12 } },
+        t("summaryRejected") + ": " + String(summaryNumber(rejected.total))
+        + (rejectedReasons === "" ? "" : " (" + rejectedReasons + ")")
+      ));
+      const closedReasons = summaryReasons(closed.byReason, "reason");
+      children.push(h("div", { key: "summary-closed", style: { fontSize: 12 } },
+        t("summaryClosed") + ": " + String(summaryNumber(closed.total))
+        + (closedReasons === "" ? "" : " (" + closedReasons + ")")
+      ));
+      children.push(h("div", { key: "summary-channel", style: { fontSize: 12 } },
+        t("summaryChannel") + ": stall " + String(summaryNumber(channel.stall))
+        + " · restart " + String(summaryNumber(channel.restart))
+        + " · failed " + String(summaryNumber(channel.failed))
+      ));
+
+      children.push(h("div", { key: "summary-projects-title", style: { marginTop: 6, fontSize: 12, color: "#64748b" } }, t("summaryProjects")));
+      const projects = Array.isArray(current.projects) ? current.projects : [];
+      if (projects.length === 0) {
+        children.push(h("div", { key: "summary-projects-none", style: { fontSize: 12, color: "#94a3b8" } }, t("summaryProjectsNone")));
+      } else {
+        for (const project of projects) {
+          const pDelivery = project && project.delivery && typeof project.delivery === "object" ? project.delivery : {};
+          const pAnswered = project && project.answered && typeof project.answered === "object" ? project.answered : {};
+          const pUnmatched = project && project.unmatched && typeof project.unmatched === "object" ? project.unmatched : {};
+          const pRejected = project && project.rejected && typeof project.rejected === "object" ? project.rejected : {};
+          const pClosed = project && project.closed && typeof project.closed === "object" ? project.closed : {};
+          const name = String(project && project.workspace !== undefined ? project.workspace : "—");
+          const parts = [
+            t("summaryQuestions") + " " + String(summaryNumber(project && project.questions)),
+            t("summaryDelivered") + " " + String(summaryNumber(pDelivery.delivered)),
+            t("summaryDeliveryErrors") + " " + String(summaryNumber(pDelivery.errors)),
+            t("summaryAnswered") + " " + String(summaryNumber(pAnswered.total)),
+            t("summaryUnmatched") + " " + String(summaryNumber(pUnmatched.total)),
+            t("summaryRejected") + " " + String(summaryNumber(pRejected.total)),
+            t("summaryClosed") + " " + String(summaryNumber(pClosed.total)),
+          ];
+          children.push(h("div", { key: "summary-project-" + name, style: { fontSize: 12 } }, name + ": " + parts.join(" · ")));
+        }
+      }
+      return h("div", null, children);
     }
 
     /** Блок «История вопросов»: строка = вопрос, клик раскрывает детали. */
@@ -621,6 +761,8 @@ window.__ModuleLoader__.load({
       // 070: блок истории вопросов — его разметку и раскрытие деталей проверяют тесты.
       historyStatus,
       HistoryBlock,
+      // 090: блок сводки доставки — разметку и переключатель окна проверяют тесты.
+      SummaryBlock,
       createClient
     };
 
