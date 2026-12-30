@@ -31,6 +31,15 @@ export const panelFeature = {
       approvalPolicy: () => deps.get("remoteApprovalPolicy") ?? null,
       transport: liveTransport,
       reliability: () => deps.get("remoteReliability"),
+      // 091: состояние серии недоступности канала (сторож #086) для панели.
+      watchdog: () => {
+        try {
+          const watchdog = deps.get("remoteChannelWatchdog");
+          return typeof watchdog?.status === "function" ? watchdog.status() : null;
+        } catch {
+          return null;
+        }
+      },
       // 045: показываем доску текущего проекта и явные корни из конфига.
       includeCwd: true,
       ...(Array.isArray(config?.boards) ? { workspaces: config.boards } : {}),

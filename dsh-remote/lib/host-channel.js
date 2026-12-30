@@ -106,7 +106,7 @@ export function markRemoteMethod(prototype, method) {
 export class PanelService {
   /**
    * @param options - `{stateFile, logFile, settings, channelPresent, now, logger,
-   *   transport, reliability, testAnswerTimeoutMs, setTimeoutImpl}`.
+   *   transport, reliability, approvalPolicy, watchdog, testAnswerTimeoutMs, setTimeoutImpl}`.
    */
   constructor(options) {
     this.options = options;
@@ -126,6 +126,18 @@ export class PanelService {
       const channelPresent = typeof this.options.channelPresent === "function"
         ? this.options.channelPresent() === true
         : this.options.channelPresent === true;
+      // 091: состояние серии недоступности канала для панели. Сторожа может не
+      // быть (сборка без него) — тогда поле watchdog в снимке будет null.
+      let watchdogStatus = null;
+      if (typeof this.options.watchdog === "function") {
+        try {
+          watchdogStatus = this.options.watchdog() ?? null;
+        } catch {
+          watchdogStatus = null;
+        }
+      } else if (this.options.watchdog !== null && typeof this.options.watchdog === "object") {
+        watchdogStatus = this.options.watchdog;
+      }
       return panelSnapshot({
         stateFile: this.options.stateFile,
         logFile: this.options.logFile,
@@ -140,6 +152,7 @@ export class PanelService {
           })()
           : (this.options.approvalPolicy === undefined ? {} : { policy: this.options.approvalPolicy })),
         channelPresent,
+        watchdog: watchdogStatus,
         now: this.options.now,
         logger: this.options.logger,
         // 045: доска текущего проекта и явные корни из конфига; данные только читаются.
@@ -273,6 +286,7 @@ export function registerPanelService(ctx, options = {}) {
     channelPresent: options.channelPresent,
     transport: typeof options.transport === "function" ? options.transport : () => null,
     reliability: typeof options.reliability === "function" ? options.reliability : () => null,
+    watchdog: options.watchdog,
   });
   service.typertRemote = Object.freeze({ service, serviceKey: SERVICE_KEY, namespace: NAMESPACE });
 

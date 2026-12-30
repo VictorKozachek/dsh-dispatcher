@@ -1368,11 +1368,27 @@ export function createRemoteCommands({
     const watchdog = ctx?.get?.("remoteChannelWatchdog") ?? null;
     if (watchdog !== null && typeof watchdog.status === "function") {
       const channel = watchdog.status();
-      lines.push(t("commands.status.channelWatchdog", {
-        p0: channel.lastUpdateMinutes === null ? "?" : channel.lastUpdateMinutes,
-        p1: channel.restarts,
-        p2: channel.lastError ?? "—",
-      }, lang));
+      if (channel.down === true) {
+        // 091: во время серии — простыми словами, сколько канал недоступен.
+        lines.push(t("commands.status.channelDown", {
+          p0: channel.downMinutes ?? 0,
+          p1: channel.restartsInSeries ?? 0,
+          p2: channel.lastError ?? "—",
+        }, lang));
+      } else if (channel.recoveredAt !== null && channel.recoveredAt !== undefined) {
+        // 091: после серии — когда восстановился и сколько был недоступен.
+        lines.push(t("commands.status.channelRecovered", {
+          p0: channel.recoveredMinutesAgo ?? 0,
+          p1: channel.recoveredDownMinutes ?? 0,
+          p2: channel.recoveredRestarts ?? 0,
+        }, lang));
+      } else {
+        lines.push(t("commands.status.channelWatchdog", {
+          p0: channel.lastUpdateMinutes === null ? "?" : channel.lastUpdateMinutes,
+          p1: channel.restarts,
+          p2: channel.lastError ?? "—",
+        }, lang));
+      }
     }
     const journal = journalService();
     if (journal !== null && typeof journal === "object") {

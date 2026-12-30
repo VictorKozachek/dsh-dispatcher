@@ -6,6 +6,12 @@
  * Сторож смотрит на два независимых сигнала — давно не было ни апдейтов, ни
  * успешных запросов (тишина) и серия ошибок поллинга — и перезапускает транспорт.
  *
+ * 091: у серии недоступности ровно один человеческий след. Пока серия идёт,
+ * журнал получает один `channel.stall` (в начале серии, а не на каждую попытку) с
+ * её началом, длительностью и числом ошибок/перезапусков. Возврат любого
+ * успешного сигнала (апдейт или успешный healthCheck) закрывает серию одним
+ * `channel.recovered {downMinutes, restarts}`. Повторная серия — новый след.
+ *
  * Состояние в памяти: после рестарта процесса его не нужно восстанавливать,
  * сторож начинает отсчёт заново. Перезапуск не делается, пока канал занят
  * доставкой вопроса (`isBusy`), и после `maxRestarts` неудач канал помечается
@@ -50,6 +56,15 @@ export function createChannelWatchdog({
   let timer = null;
   let restarting = false;
 
+  // 091: одна серия недоступности — один stall и один recovered.
+  let firstErrorAt = null;
+  let seriesStartedAt = null;
+  let down = false;
+  let seriesRestarts = 0;
+  let recoveredAt = null;
+  let recoveredDownMinutes = null;
+  let recoveredRestarts = 0;
+
   function emit(event, detail = {}) {
     try {
       onEvent({ event, at: now(), ...detail });
@@ -58,30 +73,75 @@ export function createChannelWatchdog({
     }
   }
 
+  function minutesSince(start, at) {
+    if (!Number.isFinite(start)) return 0;
+    return Math.max(0, Math.floor((at - start) / 60_000));
+  }
+
+  /**
+   * Начать серию недоступности: ровно один `channel.stall` на серию.
+   * Повторные ошибки/тики, пока серия открыта, событие не дублируют.
+   */
+  function noteStall(detail = {}, at = now(), downSince = null) {
+    if (down) return false;
+    down = true;
+    seriesStartedAt = Number.isFinite(downSince) ? downSince : (firstErrorAt ?? at);
+    seriesRestarts = 0;
+    recoveredAt = null;
+    recoveredDownMinutes = null;
+    recoveredRestarts = 0;
+    emit("channel.stall", {
+      errors: consecutiveErrors,
+      downSince: seriesStartedAt,
+      downMinutes: minutesSince(seriesStartedAt, at),
+      restarts: seriesRestarts,
+      ...detail,
+    });
+    return true;
+  }
+
+  /**
+   * Закрыть серию (если она была) одним `channel.recovered` с её длительностью и
+   * числом попыток перезапуска. Возврат канала подтверждается только успешным
+   * сигналом — апдейтом или healthCheck, а не самим фактом вызова start().
+   */
+  function noteRecovered(at = now(), source = "update") {
+    if (!down && !failed) return false;
+    const start = Number.isFinite(seriesStartedAt) ? seriesStartedAt : (firstErrorAt ?? at);
+    const downMinutes = minutesSince(start, at);
+    const restartsInSeries = seriesRestarts;
+    down = false;
+    failed = false;
+    consecutiveErrors = 0;
+    firstErrorAt = null;
+    seriesStartedAt = null;
+    seriesRestarts = 0;
+    recoveredAt = at;
+    recoveredDownMinutes = downMinutes;
+    recoveredRestarts = restartsInSeries;
+    emit("channel.recovered", { downMinutes, restarts: restartsInSeries, source });
+    return true;
+  }
+
   function noteUpdate(at = now()) {
     lastUpdateAt = at;
     lastPollOkAt = at;
     consecutiveErrors = 0;
-    if (failed) {
-      failed = false;
-      emit("channel.recovered");
-    }
+    if (!noteRecovered(at, "update")) firstErrorAt = null;
   }
 
   function notePollOk(at = now()) {
     lastPollOkAt = at;
     consecutiveErrors = 0;
-    if (failed) {
-      failed = false;
-      emit("channel.recovered");
-    }
+    if (!noteRecovered(at, "poll")) firstErrorAt = null;
   }
 
   function noteError(error, at = now()) {
     lastError = error?.message ?? String(error ?? "unknown");
+    if (firstErrorAt === null) firstErrorAt = at;
     consecutiveErrors += 1;
     if (consecutiveErrors >= errorLimit && !failed) {
-      emit("channel.stall", { errors: consecutiveErrors });
+      if (!down) noteStall({ errors: consecutiveErrors }, at, firstErrorAt);
       return requestRestart("errors", { at });
     }
     return null;
@@ -104,6 +164,7 @@ export function createChannelWatchdog({
     }
     if (isBusy()) return "busy";
     restarting = true;
+    if (down) seriesRestarts += 1;
     try {
       await transport.stop();
       await transport.start();
@@ -143,17 +204,19 @@ export function createChannelWatchdog({
     if (failed) return "failed";
     if (isBusy()) return "busy";
     if (isSilent(at)) {
-      emit("channel.stall", { silentMinutes: silentMinutes(at) });
-      return restart("silence", { silentMinutes: silentMinutes(at) });
+      const silent = silentMinutes(at);
+      if (!down) noteStall({ silentMinutes: silent }, at, lastPollOkAt + silenceMs);
+      return restart("silence", { silentMinutes: silent });
     }
     if (consecutiveErrors >= errorLimit) {
-      emit("channel.stall", { errors: consecutiveErrors });
+      if (!down) noteStall({ errors: consecutiveErrors }, at, firstErrorAt ?? at);
       return restart("errors", { errors: consecutiveErrors });
     }
     return "ok";
   }
 
   function status(at = now()) {
+    const seriesStart = down ? (Number.isFinite(seriesStartedAt) ? seriesStartedAt : at) : null;
     return {
       startedAt,
       lastUpdateAt,
@@ -165,6 +228,15 @@ export function createChannelWatchdog({
       lastError,
       consecutiveErrors,
       failed,
+      // 091: человеку в status/панели — «недоступен N мин» / «восстановлен N мин назад».
+      down,
+      downMinutes: down ? minutesSince(seriesStart, at) : 0,
+      downSince: seriesStart,
+      restartsInSeries: down ? seriesRestarts : 0,
+      recoveredAt,
+      recoveredMinutesAgo: recoveredAt === null ? null : Math.max(0, Math.floor((at - recoveredAt) / 60_000)),
+      recoveredDownMinutes,
+      recoveredRestarts,
     };
   }
 
