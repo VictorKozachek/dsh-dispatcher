@@ -4,6 +4,8 @@
 .kanban/.watcher-pending.json
 .kanban/.watcher-resume.json
 .kanban/.workers.json
+.kanban/.events/
+.kanban/.metrics.json
 .kanban/worktrees.json
 
 # Рабочие деревья задач лежат внутри проекта (bin/task-new.sh).
