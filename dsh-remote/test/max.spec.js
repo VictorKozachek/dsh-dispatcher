@@ -1268,3 +1268,21 @@ test("085: rejectUnknown MAX отвечает на callback текстом", asy
   assert.equal(answer.url.searchParams.get("callback_id"), "cb-9");
   assert.match(answer.body.message.text, /Вопрос снят/);
 });
+
+test("089: MAX-колбэк по неизвестному shortId доходит до ответчика с метаданными", async (t) => {
+  const updates = [{
+    type: "message_callback",
+    timestamp: 1000,
+    callback: { callback_id: "cb-dead", payload: "q:deadbeef:o1", user: { user_id: 7 }, chat: { chat_id: 42 } },
+  }];
+  const { transport } = setup(t, { routes: { updates } });
+  const answers = [];
+  transport.onAnswer((answer) => answers.push(answer));
+  await transport.start();
+  await settle();
+  await transport.stop();
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].shortId, "deadbeef");
+  assert.equal(answers[0].callbackId, "cb-dead");
+  assert.equal(answers[0].chatId, 42);
+});

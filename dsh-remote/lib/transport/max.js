@@ -671,6 +671,19 @@ export function createMaxTransport(options = {}) {
       const replyMid = message?.link?.type === "reply" ? message.link.mid : null;
       const shortId = replyMid === null ? (sent.size === 1 ? [...sent.keys()][0] : null) : shortIdByMid(replyMid);
       if (shortId === null) {
+        // 089: текст реплаем на снятое сообщение — отдаём ответчику, чтобы
+        // он показал подсказку, а не молчал.
+        if (replyMid !== null) {
+          emit({
+            shortId: "unknown",
+            optionIds: [],
+            text,
+            answeredBy: senderOf(update) === null ? undefined : String(senderOf(update)),
+            chatId: message?.recipient?.chat_id ?? message?.chat?.chat_id ?? null,
+            messageId: message?.body?.mid ?? message?.mid ?? null,
+          });
+          return;
+        }
         log("max: свободный текст не к какому вопросу не относится — игнор");
         return;
       }

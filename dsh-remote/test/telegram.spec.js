@@ -1020,3 +1020,17 @@ test("085: rejectUnknown отвечает на callback и не правит т�
   assert.match(sent.payload.text, /уже снят/);
   assert.equal(calls.some((call) => call.method === "editMessageText" && call.payload.message_id === 77), false, "чужое сообщение не правим");
 });
+
+test("089: клик по неизвестному shortId доходит до ответчика с метаданными", async () => {
+  const { transport, polls } = setup();
+  const received = [];
+  transport.onAnswer((answer) => received.push(answer));
+  await transport.start();
+  polls.shift()(response({ ok: true, result: [callbackUpdate({ data: "q:deadbeef:o1" })] }));
+  await settle();
+  assert.equal(received.length, 1);
+  assert.equal(received[0].shortId, "deadbeef");
+  assert.equal(received[0].callbackId, "cb10");
+  assert.equal(received[0].chatId, 42);
+  await transport.stop();
+});

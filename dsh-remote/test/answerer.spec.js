@@ -1094,3 +1094,35 @@ test("085: повторный ответ на известный вопрос �
   assert.equal(rejected.detail.reason, "already-answered");
   assert.equal(hints.length, 1);
 });
+
+test("089: событие без shortId не остаётся тихим — подсказка и answer.rejected", async () => {
+  const journal = fakeJournal();
+  const transport = fakeTransport();
+  const hints = [];
+  transport.rejectUnknown = async (payload) => { hints.push(payload); return true; };
+  const answerer = createAnswerer({ transport, registry: createRegistry({ readState: () => ({ global: true }) }), journal, log: () => {} });
+  answerer.attach(fakeContext());
+  transport.answer({ optionIds: ["o1"], callbackId: "cb-no-short", chatId: 42, messageId: 7 });
+  await tick();
+  assert.equal(hints.length, 1, "подсказка отправлена даже без shortId");
+  const rejected = journal.events.find((item) => item.event === "answer.rejected");
+  assert.equal(rejected.detail.reason, "unknown");
+  assert.equal(journal.events.some((item) => item.event === "answer.unmatched"), true, "unmatched остаётся диагностикой");
+});
+
+test("089: клик с неизвестным optionId тоже даёт подсказку", async () => {
+  const journal = fakeJournal();
+  const transport = fakeTransport();
+  const hints = [];
+  transport.rejectUnknown = async (payload) => { hints.push(payload); return true; };
+  const answerer = createAnswerer({ transport, registry: createRegistry({ readState: () => ({ global: true }) }), journal, log: () => {} });
+  answerer.attach(fakeContext());
+  const pending = answerer.handler({ questions: [item()], agent: { id: "s1" } }, () => assert.fail("next"));
+  await tick();
+  const shortId = transport.sent[0].shortId;
+  transport.answer({ shortId, optionIds: ["missing-option"] });
+  await tick();
+  assert.equal(hints.length, 1);
+  assert.equal(journal.events.find((item) => item.event === "answer.rejected")?.detail.reason, "unknown");
+  pending.catch(() => {});
+});

@@ -498,6 +498,9 @@ export function createAnswerer({
         transport: sourceTransport?.id ?? null,
         detail: { reason: "shortId", optionIds: Array.isArray(event?.optionIds) ? event.optionIds : [] },
       });
+      // 089: клик/текст без shortId — тот же путь, что и неизвестный вопрос:
+      // человек не должен остаться без подсказки.
+      rejectHint(event, "unknown", null);
       return;
     }
     // 066: повторный ответ на уже отвеченный вопрос — duplicate, и это не
@@ -629,6 +632,7 @@ export function createAnswerer({
         shortId: normalized.shortId,
         detail: { reason: "optionId", optionIds: normalized.optionIds },
       });
+      rejectHint(event, "unknown", entry.question);
       return;
     }
     if (!entry.question.accept(parsed.choice, { answeredBy: normalized.answeredBy, now: now() })) return;
