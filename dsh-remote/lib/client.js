@@ -42,6 +42,9 @@ window.__ModuleLoader__.load({
       unavailable: "Panel is not available in this DSH build: sidebar tabs API is missing",
       channelOn: "channel up",
       channelOff: "channel down",
+      channelDown: "channel down",
+      channelRecovered: "recovered",
+      minutesAgo: "{n} min ago",
       binding: "bot",
       bindingNone: "not connected",
       enabled: "enabled",
@@ -112,6 +115,9 @@ window.__ModuleLoader__.load({
       unavailable: "Панель недоступна в этой сборке DSH: нет API табов сайдбара",
       channelOn: "канал поднят",
       channelOff: "канал не поднят",
+      channelDown: "канал недоступен",
+      channelRecovered: "восстановлен",
+      minutesAgo: "{n} мин назад",
       binding: "бот",
       bindingNone: "не привязан",
       enabled: "включено",
@@ -202,11 +208,24 @@ window.__ModuleLoader__.load({
     function statusLines(snapshot, t) {
       const status = snapshot && snapshot.status ? snapshot.status : {};
       const lines = [];
+      // 091: во время серии недоступности строка канала сама говорит «недоступен
+      // N мин» — не показываем рядом бодрое «канал поднят».
+      const channelDown = status.watchdog && status.watchdog.down === true;
       lines.push({
         key: "channel",
-        label: status.channel === true ? "channelOn" : "channelOff",
-        value: status.configChannel === true ? "config" : ""
+        label: channelDown ? "channelDown" : (status.channel === true ? "channelOn" : "channelOff"),
+        value: channelDown
+          ? String(t("minutes")).replace("{n}", String(status.watchdog.downMinutes || 0))
+          : (status.configChannel === true ? "config" : "")
       });
+      // 091: после серии — «восстановлен N мин назад».
+      if (!channelDown && status.watchdog && status.watchdog.recoveredMinutesAgo !== null && status.watchdog.recoveredMinutesAgo !== undefined) {
+        lines.push({
+          key: "channelRecovered",
+          label: "channelRecovered",
+          value: String(t("minutesAgo")).replace("{n}", String(status.watchdog.recoveredMinutesAgo))
+        });
+      }
       if (status.binding) {
         lines.push({
           key: "binding",
@@ -386,7 +405,7 @@ window.__ModuleLoader__.load({
         h("div", { key: "status", style: { display: "flex", flexDirection: "column", gap: 2 } },
           state.loading
             ? h(Row, { label: "", value: t("loading") })
-            : statusLines(snapshot, t).map((line) => h(Row, { key: line.key, label: t(line.label), value: line.value === "" ? "" : (line.label === "binding" || line.label === "enabled" ? line.value : t(line.value)) }))
+            : statusLines(snapshot, t).map((line) => h(Row, { key: line.key, label: t(line.label), value: line.value === "" ? "" : (line.label === "binding" || line.label === "enabled" || line.label === "channelDown" || line.label === "channelRecovered" ? line.value : t(line.value)) }))
         )
       );
 

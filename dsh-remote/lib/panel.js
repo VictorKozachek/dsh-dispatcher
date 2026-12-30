@@ -244,7 +244,7 @@ export function readJournalTail(logFile, { limit = JOURNAL_TAIL, logger = () => 
  * @param options - `{state, channelPresent, settings}`.
  * @returns `{binding, enabled, channel, configChannel}`.
  */
-export function describeStatus({ state = null, channelPresent = false, settings = {}, policy = null } = {}) {
+export function describeStatus({ state = null, channelPresent = false, settings = {}, policy = null, watchdog = null } = {}) {
   const normalized = normalizeState(state);
   const configChat = settings?.telegram?.chatId;
   // 074: политика подтверждений — эффективная из фичи approvals, иначе хотя бы
@@ -263,6 +263,9 @@ export function describeStatus({ state = null, channelPresent = false, settings 
     enabled: normalized.enabled,
     channel: channelPresent === true,
     configChannel: configChat !== undefined && configChat !== null,
+    // 091: состояние серии недоступности для панели — «недоступен N мин» /
+    // «восстановлен N мин назад». Только счётчики, без текста ошибки и путей.
+    watchdog: watchdogSummary(watchdog),
     approvals: {
       tools: [...tools],
       denyRemote: [...denyRemote],
@@ -489,9 +492,31 @@ function boardRoots({ workspaces, settings, state, includeCwd }) {
 }
 
 /**
+ * 091: компактное состояние сторожа канала для панели.
+ *
+ * Только числа и флаги: `lastError` может содержать путь или адрес, а панель
+ * живёт в браузере. `null` — сторожа в сборке нет.
+ */
+export function watchdogSummary(status) {
+  if (status === null || typeof status !== "object") return null;
+  const number = (value, fallback = null) => (Number.isFinite(value) ? value : fallback);
+  return {
+    down: status.down === true,
+    downMinutes: number(status.downMinutes, 0),
+    restartsInSeries: number(status.restartsInSeries, 0),
+    failed: status.failed === true,
+    lastUpdateMinutes: number(status.lastUpdateMinutes),
+    recoveredAt: number(status.recoveredAt),
+    recoveredMinutesAgo: number(status.recoveredMinutesAgo),
+    recoveredDownMinutes: number(status.recoveredDownMinutes),
+    recoveredRestarts: number(status.recoveredRestarts, 0),
+  };
+}
+
+/**
  * Снимок для панели: всё, что нужно одному обновлению.
  *
- * @param options - `{stateFile, logFile, now, ttlMs, channelPresent, settings, logger, limit}`.
+ * @param options - `{stateFile, logFile, now, ttlMs, channelPresent, settings, logger, limit, watchdog}`.
  * @returns `{ok, generatedAt, status, questions, journal}`.
  */
 export function panelSnapshot({
@@ -511,6 +536,7 @@ export function panelSnapshot({
   staleMinutes = DEFAULT_STALE_MINUTES,
   includeCwd = false,
   metrics = null,
+  watchdog = null,
 } = {}) {
   const { state, unreadable } = readState(stateFile, logger);
   const normalized = normalizeState(state);
@@ -537,7 +563,7 @@ export function panelSnapshot({
     ok: true,
     generatedAt: now(),
     status: {
-      ...describeStatus({ state, channelPresent, settings, policy }),
+      ...describeStatus({ state, channelPresent, settings, policy, watchdog }),
       unreadable,
     },
     questions,
